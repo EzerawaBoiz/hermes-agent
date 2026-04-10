@@ -1,0 +1,16 @@
+webhook_passphrase: topsecret
+allowed_symbols:
+  - ETH/USDT
+quote_asset: USDT
+paper_starting_balance: 1000
+live_mode: false
+allow_live_orders: false
+kill_switch_enabled: false
+auth_window_seconds: 90
+journal_path: journal.jsonl
+dedup_store_path: dedup.json
+risk:
+  max_notional_per_trade: 100
+  max_daily_loss: 50
+  cooldown_minutes: 5
+  circuit_breaker_max_consecutive_losses: 3

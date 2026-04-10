@@ -1,0 +1,3 @@
+{"status": "filled", "action": "sell", "signal_reason": "take_profit", "tp_level": "tp1", "pnl": "2.50"}
+{"status": "filled", "action": "sell", "signal_reason": "take_profit", "tp_level": "tp2", "pnl": "5.00"}
+{"status": "filled", "action": "sell", "signal_reason": "stop_loss", "tp_level": "stop", "pnl": "-3.00"}

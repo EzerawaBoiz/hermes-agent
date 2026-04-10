@@ -1,0 +1,223 @@
+//@version=5
+strategy("Hermes ETH MTF Elite Breakout Strategy Partial TP", overlay=true, max_labels_count=500, initial_capital=10000, currency=currency.USDT, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.1)
+
+// =========================
+// Inputs
+// =========================
+symbolInput   = input.symbol("BINANCE:ETHUSDT", "Symbol")
+
+entryTf       = input.timeframe("1", "Entry TF")
+execTf        = input.timeframe("5", "Execution TF")
+trendTf       = input.timeframe("15", "Trend TF")
+contextTf     = input.timeframe("60", "Context TF")
+dailyTf       = input.timeframe("D", "Daily TF")
+
+fastLen       = input.int(9, "Fast EMA", minval=1)
+slowLen       = input.int(21, "Slow EMA", minval=1)
+contextLen    = input.int(50, "Context EMA", minval=1)
+dailyLen      = input.int(20, "Daily EMA", minval=1)
+rsiLen        = input.int(14, "RSI Length", minval=1)
+atrLen        = input.int(14, "ATR Length", minval=1)
+volLen        = input.int(20, "Volume SMA Length", minval=1)
+
+breakoutBars  = input.int(20, "Breakout Lookback", minval=2)
+retestBars    = input.int(6, "Retest Window Bars", minval=1)
+atrBreakMult  = input.float(0.25, "ATR Breakout Buffer", minval=0.0, step=0.05)
+atrStopMult   = input.float(1.2, "ATR Stop Multiplier", minval=0.1, step=0.1)
+tp1RR         = input.float(1.0, "TP1 Risk:Reward", minval=0.2, step=0.1)
+tp2RR         = input.float(2.0, "TP2 Risk:Reward", minval=0.5, step=0.1)
+tp1Percent    = input.float(50.0, "TP1 Exit %", minval=1, maxval=99, step=1)
+volMult       = input.float(1.2, "Volume Confirmation Multiplier", minval=0.5, step=0.1)
+positionPct   = input.float(10.0, "Position Size %", minval=0.1, maxval=100, step=0.1)
+useTrendExit  = input.bool(true, "Use Trend Failure Exit")
+moveStopToBE  = input.bool(true, "Move Stop To Breakeven After TP1")
+showLabels    = input.bool(true, "Show Labels")
+
+// =========================
+// MTF data
+// =========================
+entryClose    = request.security(symbolInput, entryTf, close)
+entryHigh     = request.security(symbolInput, entryTf, high)
+entryLow      = request.security(symbolInput, entryTf, low)
+entryOpen     = request.security(symbolInput, entryTf, open)
+entryVolume   = request.security(symbolInput, entryTf, volume)
+
+execClose     = request.security(symbolInput, execTf, close)
+execHigh      = request.security(symbolInput, execTf, high)
+execLow       = request.security(symbolInput, execTf, low)
+execVolume    = request.security(symbolInput, execTf, volume)
+
+contextClose  = request.security(symbolInput, contextTf, close)
+dailyClose    = request.security(symbolInput, dailyTf, close)
+
+entryFastEma  = request.security(symbolInput, entryTf, ta.ema(close, fastLen))
+entrySlowEma  = request.security(symbolInput, entryTf, ta.ema(close, slowLen))
+execFastEma   = request.security(symbolInput, execTf, ta.ema(close, fastLen))
+execSlowEma   = request.security(symbolInput, execTf, ta.ema(close, slowLen))
+trendFastEma  = request.security(symbolInput, trendTf, ta.ema(close, fastLen))
+trendSlowEma  = request.security(symbolInput, trendTf, ta.ema(close, slowLen))
+contextEma    = request.security(symbolInput, contextTf, ta.ema(close, contextLen))
+dailyEma      = request.security(symbolInput, dailyTf, ta.ema(close, dailyLen))
+
+entryRsi      = request.security(symbolInput, entryTf, ta.rsi(close, rsiLen))
+execRsi       = request.security(symbolInput, execTf, ta.rsi(close, rsiLen))
+trendRsi      = request.security(symbolInput, trendTf, ta.rsi(close, rsiLen))
+
+entryAtr      = request.security(symbolInput, entryTf, ta.atr(atrLen))
+execAtr       = request.security(symbolInput, execTf, ta.atr(atrLen))
+entryVolSma   = request.security(symbolInput, entryTf, ta.sma(volume, volLen))
+execVolSma    = request.security(symbolInput, execTf, ta.sma(volume, volLen))
+
+entryBreakLevel = request.security(symbolInput, entryTf, ta.highest(high[1], breakoutBars))
+execBreakLevel  = request.security(symbolInput, execTf, ta.highest(high[1], breakoutBars))
+
+// =========================
+// Higher timeframe regime
+// =========================
+dailyBull   = dailyClose > dailyEma
+contextBull = contextClose > contextEma
+trendBull   = trendFastEma > trendSlowEma and trendRsi > 52
+execBull    = execFastEma > execSlowEma and execRsi > 52
+bullBias    = dailyBull and contextBull and trendBull and execBull
+
+regimeWeak  = dailyClose < dailyEma or contextClose < contextEma or trendFastEma < trendSlowEma
+
+// =========================
+// Breakout + volume confirmation
+// =========================
+entryBreakout = entryClose > entryBreakLevel + (entryAtr * atrBreakMult)
+execBreakout  = execClose > execBreakLevel + (execAtr * atrBreakMult)
+
+entryVolumeOk = entryVolume > entryVolSma * volMult
+execVolumeOk  = execVolume > execVolSma * volMult
+
+entryMomentum = entryFastEma > entrySlowEma and entryRsi > 55 and entryClose > entryOpen
+execMomentum  = execFastEma > execSlowEma and execRsi > 55
+
+// =========================
+// Retest logic
+// =========================
+var int breakoutBarIndex = na
+var float breakoutLevelTracked = na
+var bool waitingForRetest = false
+
+newBreakoutSetup = bullBias and execBreakout and entryBreakout and entryVolumeOk and execVolumeOk and entryMomentum and execMomentum
+
+if newBreakoutSetup
+    breakoutBarIndex := bar_index
+    breakoutLevelTracked := entryBreakLevel
+    waitingForRetest := true
+
+barsSinceBreakout = na(breakoutBarIndex) ? na : bar_index - breakoutBarIndex
+withinRetestWindow = waitingForRetest and not na(barsSinceBreakout) and barsSinceBreakout <= retestBars
+retestTouchesLevel = withinRetestWindow and entryLow <= breakoutLevelTracked + (entryAtr * 0.15)
+retestHoldsLevel = withinRetestWindow and entryClose > breakoutLevelTracked and entryClose > entryFastEma
+
+buySignal = bullBias and (newBreakoutSetup or (retestTouchesLevel and retestHoldsLevel and entryVolumeOk))
+
+if waitingForRetest and barsSinceBreakout > retestBars
+    waitingForRetest := false
+
+if buySignal
+    waitingForRetest := false
+
+// =========================
+// Strategy state
+// =========================
+var float trackedEntry = na
+var float trackedInitialStop = na
+var float trackedActiveStop = na
+var float trackedTP1 = na
+var float trackedTP2 = na
+var bool tp1Taken = false
+
+inPosition = strategy.position_size > 0
+justOpened = strategy.position_size > 0 and strategy.position_size[1] <= 0
+justClosed = strategy.position_size <= 0 and strategy.position_size[1] > 0
+
+if buySignal and not inPosition
+    trackedEntry := entryClose
+    trackedInitialStop := entryClose - (entryAtr * atrStopMult)
+    trackedActiveStop := trackedInitialStop
+    riskPerUnit = entryClose - trackedInitialStop
+    trackedTP1 := entryClose + (riskPerUnit * tp1RR)
+    trackedTP2 := entryClose + (riskPerUnit * tp2RR)
+    tp1Taken := false
+    strategy.entry("Long", strategy.long, qty_percent=positionPct)
+
+if inPosition
+    strategy.exit("TP1", from_entry="Long", stop=trackedActiveStop, limit=trackedTP1, qty_percent=tp1Percent)
+    strategy.exit("TP2", from_entry="Long", stop=trackedActiveStop, limit=trackedTP2, qty_percent=100 - tp1Percent)
+
+if inPosition and not tp1Taken and entryHigh >= trackedTP1
+    tp1Taken := true
+    if moveStopToBE
+        trackedActiveStop := trackedEntry
+
+trendFailure = inPosition and (entryClose < entryFastEma or execClose < execFastEma or regimeWeak)
+if useTrendExit and trendFailure
+    strategy.close("Long", comment="Trend Failure")
+
+if justClosed
+    trackedEntry := na
+    trackedInitialStop := na
+    trackedActiveStop := na
+    trackedTP1 := na
+    trackedTP2 := na
+    tp1Taken := false
+    breakoutBarIndex := na
+    breakoutLevelTracked := na
+    waitingForRetest := false
+
+partialTpSignal = inPosition and not tp1Taken and entryHigh >= trackedTP1
+stopLossSignal = inPosition and entryLow <= trackedActiveStop
+finalTpSignal = inPosition and entryHigh >= trackedTP2
+trendExitSignal = useTrendExit and trendFailure
+fullExitSignal = stopLossSignal or finalTpSignal or trendExitSignal
+
+// =========================
+// Plots
+// =========================
+plot(entryFastEma, color=color.new(color.green, 0), title="Entry Fast EMA")
+plot(entrySlowEma, color=color.new(color.orange, 0), title="Entry Slow EMA")
+plot(entryBreakLevel, color=color.new(color.aqua, 25), title="Entry Break Level")
+plot(execBreakLevel, color=color.new(color.purple, 35), title="Exec Break Level")
+plot(inPosition ? trackedActiveStop : na, color=color.new(color.red, 0), title="Active Stop", style=plot.style_linebr)
+plot(inPosition ? trackedTP1 : na, color=color.new(color.yellow, 0), title="TP1", style=plot.style_linebr)
+plot(inPosition ? trackedTP2 : na, color=color.new(color.green, 0), title="TP2", style=plot.style_linebr)
+
+plotshape(buySignal, title="BUY", style=shape.labelup, color=color.green, text="BUY", location=location.belowbar, size=size.small)
+plotshape(partialTpSignal, title="TP1 HIT", style=shape.labeldown, color=color.yellow, text="TP1", location=location.abovebar, size=size.small)
+plotshape(stopLossSignal, title="STOP LOSS", style=shape.labeldown, color=color.maroon, text="SL", location=location.abovebar, size=size.small)
+plotshape(finalTpSignal, title="FINAL TP", style=shape.labeldown, color=color.green, text="TP2", location=location.abovebar, size=size.small)
+plotshape(trendExitSignal, title="TREND EXIT", style=shape.labeldown, color=color.orange, text="TREND", location=location.abovebar, size=size.small)
+
+if showLabels and buySignal
+    label.new(bar_index, low, "ELITE BUY\nBreakout/Retest", style=label.style_label_up, color=color.green, textcolor=color.white)
+
+if showLabels and partialTpSignal
+    label.new(bar_index, high, "TP1\nScale Out", style=label.style_label_down, color=color.yellow, textcolor=color.black)
+
+if showLabels and stopLossSignal
+    label.new(bar_index, high, "STOP LOSS", style=label.style_label_down, color=color.maroon, textcolor=color.white)
+
+if showLabels and finalTpSignal
+    label.new(bar_index, high, "FINAL TP", style=label.style_label_down, color=color.green, textcolor=color.white)
+
+if showLabels and trendExitSignal
+    label.new(bar_index, high, "TREND EXIT", style=label.style_label_down, color=color.orange, textcolor=color.white)
+
+// =========================
+// Alerts
+// =========================
+// Map these alert titles to webhook payloads with metadata:
+// - Hermes Elite Breakout Buy  -> reason=entry,         tp_level=entry
+// - Hermes Elite TP1           -> reason=take_profit,   tp_level=tp1
+// - Hermes Elite TP2           -> reason=take_profit,   tp_level=tp2
+// - Hermes Elite Stop Loss     -> reason=stop_loss,     tp_level=stop
+// - Hermes Elite Trend Exit    -> reason=trend_exit,    tp_level=final
+alertcondition(buySignal, title="Hermes Elite Breakout Buy", message="Hermes Elite Breakout Buy")
+alertcondition(partialTpSignal, title="Hermes Elite TP1", message="Hermes Elite TP1")
+alertcondition(finalTpSignal, title="Hermes Elite TP2", message="Hermes Elite TP2")
+alertcondition(stopLossSignal, title="Hermes Elite Stop Loss", message="Hermes Elite Stop Loss")
+alertcondition(trendExitSignal, title="Hermes Elite Trend Exit", message="Hermes Elite Trend Exit")
